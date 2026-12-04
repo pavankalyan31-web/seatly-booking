@@ -3,7 +3,7 @@
 Concerts, buses, workshops: every event has a **fixed number of seats**, and the app sells **exactly** that many, even when everyone clicks at once.
 Built for the Snovasys Fresher Hiring Challenge 2026.
 
-**Live app:** `<paste your Vercel URL here>`
+**Live app:** https://seatly-booking.vercel.app
 
 | Layer | Choice | Why |
 |---|---|---|
@@ -71,7 +71,7 @@ npm run typecheck
 ```
 
 Quick Postgres with Docker: `docker run -d -p 5432:5432 -e POSTGRES_PASSWORD=postgres postgres:16`.
-CI (`.github/workflows/ci.yml`) runs typecheck, tests and build on every push.
+There is no CI pipeline yet; run `npm run typecheck` and `npm test` before pushing.
 
 ## Deploy (Vercel, free)
 
@@ -80,11 +80,63 @@ CI (`.github/workflows/ci.yml`) runs typecheck, tests and build on every push.
 3. Add environment variables `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY`.
 4. Deploy, then put the URL at the top of this README and in the submission form.
 
+## HTTP API
+
+The backend is Supabase (Postgres + Auth). Every action is a Postgres function exposed over HTTP by PostgREST, so you can drive it with plain `curl`, with no web UI needed. This is exactly what the web app calls.
+
+Replace `$URL` with the project URL (`https://wvlndwvarvnvgcctzxqm.supabase.co`) and `$ANON` with the public anon/publishable key (it is safe to share; it only identifies the project).
+
+**1. Get a token** (sign up, or log in with `grant_type=password`):
+```bash
+curl -s "$URL/auth/v1/signup" -H "apikey: $ANON" -H "Content-Type: application/json" \
+  -d '{"email":"you@example.com","password":"a-strong-password"}'
+# -> { "access_token": "eyJ...", "user": { "id": "..." }, ... }
+
+curl -s "$URL/auth/v1/token?grant_type=password" -H "apikey: $ANON" -H "Content-Type: application/json" \
+  -d '{"email":"you@example.com","password":"a-strong-password"}'
+```
+
+**2. Call a function**, sending the anon key as `apikey` and the user's token as the bearer:
+```bash
+curl -s "$URL/rest/v1/rpc/hold_seats" -H "apikey: $ANON" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"p_event":"<event-id>","p_seats":2}'
+```
+
+| Function (`POST /rest/v1/rpc/<name>`) | Body | Returns |
+|---|---|---|
+| `create_event` | `{p_name, p_capacity, p_description?, p_starts_at?}` | the event |
+| `list_events` | `{}` or `{p_event}` | events with `capacity`, `confirmed_seats`, `held_seats`, `available_seats`, `has_ended` |
+| `hold_seats` | `{p_event, p_seats}` (1-10) | reservation with `status: "held"` and `expires_at` (TTL 2 min) |
+| `confirm_hold` | `{p_reservation, p_key}` (key 8-100 chars) | reservation with `status: "confirmed"`; same key again returns the same booking |
+| `cancel_reservation` | `{p_reservation}` | reservation with `status: "cancelled"` |
+| `my_reservations` | `{}` | the caller's holds and bookings (expired holds shown as `expired`) |
+| `event_bookings` | `{p_event}` | attendee list; **organiser only** |
+| `update_event` | `{p_event, p_name, p_description?, p_starts_at?}` | updated event; **organiser only**, capacity can't change |
+
+Errors come back as a non-2xx response with a JSON body such as `{"message":"sold_out: only 1 seat(s) left", ...}`. The message prefix is the error code: `sold_out`, `invalid_seats`, `expired`, `forbidden`, `not_found`, `already_confirmed`, `idempotency_conflict`, `event_ended`, `unauthenticated`, `invalid_key`, `bad_state`.
+Direct writes to the tables are not possible (no INSERT/UPDATE/DELETE grants), and `GET /rest/v1/reservations` only returns the caller's own rows.
+
+### Live load test
+
+`scripts/load-test.mjs` runs against the deployed project (or any Supabase project with the migrations applied). It signs up throwaway users and fires simultaneous requests over HTTP to check G1-G5: 20 users racing for one seat, mixed-size holds, 10 parallel confirms with one key, cross-user confirm/cancel attempts, and reconciliation. It needs Node 18+ and **"Confirm email" turned off** in Supabase.
+
+```bash
+# macOS / Linux
+SUPABASE_URL=https://wvlndwvarvnvgcctzxqm.supabase.co SUPABASE_ANON_KEY=<anon key> node scripts/load-test.mjs --users 20
+```
+```powershell
+# Windows PowerShell
+$env:SUPABASE_URL="https://wvlndwvarvnvgcctzxqm.supabase.co"; $env:SUPABASE_ANON_KEY="<anon key>"; node scripts/load-test.mjs --users 20
+```
+
+It leaves its test users and two events behind; delete them in the Supabase dashboard if you like.
+
 ## Project layout
 
 ```
 supabase/migrations/0001_init.sql   schema, RLS, grants and the core booking functions
 supabase/migrations/0002_*.sql      organiser tools (attendee list, edit event) and ended events
+scripts/load-test.mjs               live concurrency check over HTTP (G1-G5)
 app/                                pages: /, /login, /events, /events/new, /events/[id], /bookings
 components/                         Navbar, ReservationCard, OrganiserPanel, Countdown, AvailabilityBar, Toast, …
 lib/api.ts                          typed RPC wrappers, error mapping, idempotency-key helper
