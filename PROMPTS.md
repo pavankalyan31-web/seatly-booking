@@ -4,9 +4,7 @@ AI assistant used: **Claude** (Anthropic).
 Honest record of where the AI (Claude) was wrong while building this project, how I noticed, and what I changed.
 Each entry: **request → AI output → what was wrong → fix → commit**.
 
-> Add your own entries as you work. Link the commit for each one.
 
----
 
 ## 2026-12-01: Confirm vs. hold-expiry race (concurrency / no-oversell)
 
